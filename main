@@ -12,6 +12,7 @@ if _G.EspaIngame then
     _G.x8Eggs = false
     _G.MaxEggs = false
     _G.AutoFarm = false
+    _G.SingleFarm = false
     _G.ClaimOrbs = false
     _G.AutoEnchant = false
     _G.AutoFuse = false
@@ -34,6 +35,7 @@ local SettingsFolder = 'EspaHubAutomatic'
 local SettingsFilePath = SettingsFolder .. "/Settings.json"
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CoreGui = game:GetService("CoreGui")
 local TextService = game:GetService("TextService")
 local UserInputService = game:GetService("UserInputService")
@@ -54,8 +56,9 @@ local DefaultSettings = {
     MaxEggs = false, AutoFarm = false, ClaimOrbs = false,
     EggName = 'Cracked Egg', EggDelay = 1, EggAmount = 1,
     FarmMode = 'Nearest',
-    SelectedFarmModes = { Nearest = true },
+    SelectedFarmModes = { Nearest = true, Single = false },
     NearestCount = 10,
+    FarmDelay = 0.05,
     TargetName = 'Chest',
     Blacklist = '',
     TargetArea = '',
@@ -144,6 +147,7 @@ if next(SelectedFarmModes) == nil and FarmMode and FarmMode ~= "" then
     SelectedFarmModes[FarmMode] = true
 end
 local NearestCount = Settings.NearestCount
+local FarmDelay = math.max(tonumber(Settings.FarmDelay) or tonumber(Settings.SingleDelay) or 0.05, 0.01)
 local TargetName = NormalizeCommaList(tostring(Settings.TargetName or ""))
 local Blacklist = NormalizeCommaList(tostring(Settings.Blacklist or ""))
 local TargetArea = NormalizeCommaList(tostring(Settings.TargetArea or ""))
@@ -157,6 +161,7 @@ local x3Eggs = Settings.x3Eggs
 local x8Eggs = Settings.x8Eggs
 local MaxEggs = Settings.MaxEggs
 local AutoFarm = Settings.AutoFarm
+_G.SingleFarm = SelectedFarmModes["Single"] == true
 local ClaimOrbs = Settings.ClaimOrbs
 local AutoEnchant = Settings.AutoEnchant
 local EnchantDelay = Settings.EnchantDelay
@@ -212,134 +217,79 @@ local function DownloadBytes(Url)
         or (type(request) == "function" and request)
 
     if HttpReq then
-        local Ok, Res = pcall(function()
-            return HttpReq({ Url = Url, Method = "GET" })
-        end)
+        local Ok, Res = pcall(function() return HttpReq({ Url = Url, Method = "GET" }) end)
         if Ok and type(Res) == "table" and type(Res.Body) == "string" and #Res.Body > 0 and (Res.StatusCode == 200 or Res.StatusCode == nil) then
             return Res.Body
         end
     end
-
     if type(game.HttpGet) == "function" then
-        local Ok, Body = pcall(function()
-            return game:HttpGet(Url)
-        end)
-        if Ok and type(Body) == "string" and #Body > 0 then
-            return Body
-        end
+        local Ok, Body = pcall(function() return game:HttpGet(Url) end)
+        if Ok and type(Body) == "string" and #Body > 0 then return Body end
     end
-
     return nil
 end
 
 local function InitIconAsset()
-    if CachedIconAsset then
-        return CachedIconAsset
-    end
-
-    if not SyncConfig.ShowIcon then
-        return nil
-    end
-
+    if CachedIconAsset then return CachedIconAsset end
+    if not SyncConfig.ShowIcon then return nil end
     if not (type(isfile) == "function" and type(writefile) == "function" and type(getcustomasset) == "function") then
         CachedIconAsset = SyncConfig.FallbackIconId
         return CachedIconAsset
     end
-
     local Exists = false
-    pcall(function()
-        Exists = isfile(SyncConfig.IconFileName)
-    end)
-
+    pcall(function() Exists = isfile(SyncConfig.IconFileName) end)
     if not Exists then
         local Bytes = DownloadBytes(SyncConfig.IconUrl)
-        if Bytes then
-            pcall(function()
-                writefile(SyncConfig.IconFileName, Bytes)
-            end)
-        end
+        if Bytes then pcall(function() writefile(SyncConfig.IconFileName, Bytes) end) end
     end
-
     local FileReady = false
-    pcall(function()
-        FileReady = isfile(SyncConfig.IconFileName)
-    end)
-
+    pcall(function() FileReady = isfile(SyncConfig.IconFileName) end)
     if FileReady then
-        local Ok, Asset = pcall(function()
-            return getcustomasset(SyncConfig.IconFileName)
-        end)
+        local Ok, Asset = pcall(function() return getcustomasset(SyncConfig.IconFileName) end)
         if Ok and type(Asset) == "string" and Asset ~= "" then
             CachedIconAsset = Asset
             return CachedIconAsset
         end
     end
-
     CachedIconAsset = SyncConfig.FallbackIconId
     return CachedIconAsset
 end
 
 local function GetTextWidth(Label)
     local Text = Label.Text
-    if Text == "" then
-        return 0
-    end
-
+    if Text == "" then return 0 end
     local FontSize = Label.TextSize
-    if Label.TextScaled and Label.AbsoluteSize.Y > 0 then
-        FontSize = Label.AbsoluteSize.Y
-    end
-
+    if Label.TextScaled and Label.AbsoluteSize.Y > 0 then FontSize = Label.AbsoluteSize.Y end
     local MaxWidth = Label.AbsoluteSize.X > 0 and Label.AbsoluteSize.X or 500
     local MaxHeight = Label.AbsoluteSize.Y > 0 and Label.AbsoluteSize.Y or 50
-
     local Params = Instance.new("GetTextBoundsParams")
     Params.Text = Text
     Params.Font = Label.FontFace
     Params.Size = FontSize
     Params.Width = MaxWidth
-
-    local Ok, Bounds = pcall(function()
-        return TextService:GetTextBoundsAsync(Params)
-    end)
+    local Ok, Bounds = pcall(function() return TextService:GetTextBoundsAsync(Params) end)
     Params:Destroy()
-
-    if Ok and Bounds then
-        return math.min(Bounds.X, MaxWidth)
-    end
-
+    if Ok and Bounds then return math.min(Bounds.X, MaxWidth) end
     return math.min(#Text * (FontSize * 0.55), MaxHeight * 6)
 end
 
 local function ClearSyncVisuals()
     for _, Player in ipairs(Players:GetPlayers()) do
         local Char = Player.Character
-        if Char then
-            local Head = Char:FindFirstChild("Head")
-            if Head then
-                local Tag = Head:FindFirstChild("ScriptSyncTag")
-                if Tag then
-                    Tag:Destroy()
-                end
-            end
-        end
+        local Head = Char and Char:FindFirstChild("Head")
+        local Tag = Head and Head:FindFirstChild("ScriptSyncTag")
+        if Tag then Tag:Destroy() end
     end
-
     local PlayerList = CoreGui:FindFirstChild("PlayerList")
     if PlayerList then
         for _, Descendant in ipairs(PlayerList:GetDescendants()) do
-            if Descendant.Name == "EspaTabBadge" then
-                Descendant:Destroy()
-            end
+            if Descendant.Name == "EspaTabBadge" then Descendant:Destroy() end
         end
     end
 end
 
 local function AttachTabBadgeToNameLabel(NameLabel, AssetId)
-    if not SynchronizeEnabled or _G.StopHub or not NameLabel or not NameLabel.Parent then
-        return
-    end
-
+    if not SynchronizeEnabled or _G.StopHub or not NameLabel or not NameLabel.Parent then return end
     local Badge = NameLabel:FindFirstChild("EspaTabBadge")
     if not Badge then
         Badge = Instance.new("ImageLabel")
@@ -349,31 +299,20 @@ local function AttachTabBadgeToNameLabel(NameLabel, AssetId)
         Badge.AnchorPoint = Vector2.new(0, 0.5)
         Badge.ZIndex = NameLabel.ZIndex + 2
         Badge.Parent = NameLabel
-
         local Corner = Instance.new("UICorner")
         Corner.CornerRadius = SyncConfig.TabBadgeCornerRadius
         Corner.Parent = Badge
     end
-
     Badge.Image = AssetId
     Badge.Size = SyncConfig.TabBadgeSize
-
-    local TextWidth = GetTextWidth(NameLabel)
-    local XOffset = math.floor(TextWidth + SyncConfig.TabBadgeGap)
-    Badge.Position = UDim2.new(0, XOffset, 0.5, 0)
+    Badge.Position = UDim2.new(0, math.floor(GetTextWidth(NameLabel) + SyncConfig.TabBadgeGap), 0.5, 0)
 end
 
 local function RefreshTabBadges()
-    if not SynchronizeEnabled or _G.StopHub or not SyncConfig.ShowIcon then
-        return
-    end
-
+    if not SynchronizeEnabled or _G.StopHub or not SyncConfig.ShowIcon then return end
     local AssetId = CachedIconAsset or SyncConfig.FallbackIconId
     local PlayerList = CoreGui:FindFirstChild("PlayerList")
-    if not PlayerList then
-        return
-    end
-
+    if not PlayerList then return end
     for _, Descendant in ipairs(PlayerList:GetDescendants()) do
         if Descendant:IsA("TextLabel") then
             for TargetPlayer in pairs(SyncUsers) do
@@ -386,15 +325,9 @@ local function RefreshTabBadges()
 end
 
 local function ApplyCharacterSyncVisuals(Player, Character)
-    if not SynchronizeEnabled or _G.StopHub or not SyncUsers[Player] or not Character then
-        return
-    end
-
-    local Head = Character:WaitForChild("Head", 5)
-    if not Head or Head:FindFirstChild("ScriptSyncTag") then
-        return
-    end
-
+    if not SynchronizeEnabled or _G.StopHub or not SyncUsers[Player] or not Character then return end
+    local Head = Character:FindFirstChild("Head") or Character:WaitForChild("Head", 5)
+    if not Head or Head:FindFirstChild("ScriptSyncTag") then return end
     local Billboard = Instance.new("BillboardGui")
     Billboard.Name = "ScriptSyncTag"
     Billboard.Size = SyncConfig.TagSize
@@ -402,20 +335,17 @@ local function ApplyCharacterSyncVisuals(Player, Character)
     Billboard.MaxDistance = SyncConfig.MaxDistance
     Billboard.AlwaysOnTop = true
     Billboard.Parent = Head
-
     local Container = Instance.new("Frame")
     Container.Name = "Container"
     Container.Size = UDim2.new(1, 0, 1, 0)
     Container.BackgroundTransparency = 1
     Container.Parent = Billboard
-
     local Layout = Instance.new("UIListLayout")
     Layout.FillDirection = Enum.FillDirection.Horizontal
     Layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
     Layout.VerticalAlignment = Enum.VerticalAlignment.Center
     Layout.Padding = UDim.new(0.04, 0)
     Layout.Parent = Container
-
     if SyncConfig.ShowIcon then
         local Icon = Instance.new("ImageLabel")
         Icon.Name = "Icon"
@@ -424,16 +354,13 @@ local function ApplyCharacterSyncVisuals(Player, Character)
         Icon.Image = CachedIconAsset or SyncConfig.FallbackIconId
         Icon.ScaleType = Enum.ScaleType.Fit
         Icon.Parent = Container
-
         local Aspect = Instance.new("UIAspectRatioConstraint")
         Aspect.AspectRatio = 1
         Aspect.Parent = Icon
-
         local IconCorner = Instance.new("UICorner")
         IconCorner.CornerRadius = SyncConfig.IconCornerRadius
         IconCorner.Parent = Icon
     end
-
     local Label = Instance.new("TextLabel")
     Label.Name = "TagLabel"
     Label.Size = UDim2.new(0.65, 0, 0.85, 0)
@@ -448,167 +375,88 @@ local function ApplyCharacterSyncVisuals(Player, Character)
 end
 
 local function MarkSyncPlayer(Player)
-    if not SynchronizeEnabled or _G.StopHub then
-        return
-    end
-    if SyncUsers[Player] then
-        return
-    end
-    if Player == LocalPlayer and not SyncConfig.ShowOnSelf then
-        return
-    end
+    if not SynchronizeEnabled or _G.StopHub or SyncUsers[Player] then return end
+    if Player == LocalPlayer and not SyncConfig.ShowOnSelf then return end
     SyncUsers[Player] = true
     RefreshTabBadges()
-
     if Player.Character then
-        task.spawn(function()
-            ApplyCharacterSyncVisuals(Player, Player.Character)
-        end)
+        task.spawn(function() ApplyCharacterSyncVisuals(Player, Player.Character) end)
     end
 end
 
 local function WatchSyncAnimator(Player, Animator)
     Animator.AnimationPlayed:Connect(function(Track)
-        if not SynchronizeEnabled or _G.StopHub then
-            return
-        end
+        if not SynchronizeEnabled or _G.StopHub then return end
         if Track.Animation and tostring(Track.Animation.AnimationId) == SyncConfig.AnimationId then
             task.wait(0.05)
-            if math.abs(Track.Speed - SyncConfig.AnimationSpeed) < 0.0001 then
-                MarkSyncPlayer(Player)
-            end
+            if math.abs(Track.Speed - SyncConfig.AnimationSpeed) < 0.0001 then MarkSyncPlayer(Player) end
         end
     end)
 end
 
 local function HookSyncPlayer(Player)
-    if Player == LocalPlayer then
-        return
-    end
-
+    if Player == LocalPlayer then return end
     local function OnCharacter(Character)
-        if not SynchronizeEnabled or _G.StopHub then
-            return
-        end
-        if SyncUsers[Player] then
-            task.spawn(function()
-                ApplyCharacterSyncVisuals(Player, Character)
-            end)
-        end
-
-        local Humanoid = Character:WaitForChild("Humanoid", 10)
-        if not Humanoid then
-            return
-        end
-
+        if not SynchronizeEnabled or _G.StopHub or not Character then return end
+        if SyncUsers[Player] then task.spawn(function() ApplyCharacterSyncVisuals(Player, Character) end) end
+        local Humanoid = Character:FindFirstChildOfClass("Humanoid") or Character:WaitForChild("Humanoid", 10)
+        if not Humanoid then return end
         local Animator = Humanoid:FindFirstChildOfClass("Animator") or Humanoid:WaitForChild("Animator", 10)
-        if Animator then
-            WatchSyncAnimator(Player, Animator)
-        end
+        if Animator then WatchSyncAnimator(Player, Animator) end
     end
-
-    if Player.Character then
-        OnCharacter(Player.Character)
-    end
+    if Player.Character then OnCharacter(Player.Character) end
     Player.CharacterAdded:Connect(OnCharacter)
 end
 
 local function SendSyncBeacon()
-    if not SynchronizeEnabled or _G.StopHub then
-        return
-    end
-    local Character = LocalPlayer.Character
-    local Humanoid = Character and Character:FindFirstChildOfClass("Humanoid")
-    local Animator = Humanoid and Humanoid:FindFirstChildOfClass("Animator")
-    if not Animator then
-        return
-    end
-
+    if not SynchronizeEnabled or _G.StopHub then return end
+    local Animator = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Animator", true)
+    if not Animator then return end
     local Anim = Instance.new("Animation")
     Anim.AnimationId = SyncConfig.AnimationId
-
-    local Success, Track = pcall(function()
-        return Animator:LoadAnimation(Anim)
-    end)
-
+    local Success, Track = pcall(function() return Animator:LoadAnimation(Anim) end)
     if Success and Track then
         Track:Play(0.05, 1, SyncConfig.AnimationSpeed)
-        task.delay(0.08, function()
-            pcall(function()
-                Track:Stop(0.05)
-            end)
-        end)
+        task.delay(0.08, function() pcall(function() Track:Stop(0.05) end) end)
     end
-
     Anim:Destroy()
 end
 
 local function SetSynchronizeState(Enabled)
     SynchronizeEnabled = Enabled == true
     _G.SynchronizeEnabled = SynchronizeEnabled
-
-    if not SynchronizeEnabled then
-        ClearSyncVisuals()
-        return
-    end
-
+    if not SynchronizeEnabled then ClearSyncVisuals(); return end
     InitIconAsset()
-
     if not SyncInitialized then
         SyncInitialized = true
         LocalPlayer.CharacterAdded:Connect(function(Char)
             if SynchronizeEnabled and not _G.StopHub and SyncUsers[LocalPlayer] then
-                task.spawn(function()
-                    ApplyCharacterSyncVisuals(LocalPlayer, Char)
-                end)
+                task.spawn(function() ApplyCharacterSyncVisuals(LocalPlayer, Char) end)
             end
         end)
-
-        for _, Player in ipairs(Players:GetPlayers()) do
-            HookSyncPlayer(Player)
-        end
+        for _, Player in ipairs(Players:GetPlayers()) do HookSyncPlayer(Player) end
         Players.PlayerAdded:Connect(HookSyncPlayer)
-
-        Players.PlayerRemoving:Connect(function(Player)
-            SyncUsers[Player] = nil
-        end)
-
+        Players.PlayerRemoving:Connect(function(Player) SyncUsers[Player] = nil end)
         task.spawn(function()
             while not _G.StopHub do
-                if SynchronizeEnabled then
-                    pcall(SendSyncBeacon)
-                    pcall(RefreshTabBadges)
-                end
+                if SynchronizeEnabled then pcall(SendSyncBeacon); pcall(RefreshTabBadges) end
                 task.wait(4)
             end
             ClearSyncVisuals()
         end)
     end
-
-    if SyncConfig.ShowOnSelf then
-        MarkSyncPlayer(LocalPlayer)
-    end
+    if SyncConfig.ShowOnSelf then MarkSyncPlayer(LocalPlayer) end
     for Player in pairs(SyncUsers) do
-        if Player.Character then
-            task.spawn(function()
-                ApplyCharacterSyncVisuals(Player, Player.Character)
-            end)
-        end
+        if Player.Character then task.spawn(function() ApplyCharacterSyncVisuals(Player, Player.Character) end) end
     end
     pcall(SendSyncBeacon)
     pcall(RefreshTabBadges)
 end
 
 local ColorPresets = {
-    Red = Color3.fromRGB(255, 60, 60),
-    Orange = Color3.fromRGB(255, 150, 30),
-    Yellow = Color3.fromRGB(255, 225, 45),
-    Green = Color3.fromRGB(60, 225, 110),
-    Cyan = Color3.fromRGB(45, 210, 255),
-    Blue = Color3.fromRGB(70, 125, 255),
-    Purple = Color3.fromRGB(175, 80, 255),
-    Pink = Color3.fromRGB(255, 95, 185),
-    White = Color3.fromRGB(255, 255, 255)
+    Red = Color3.fromRGB(255, 60, 60), Orange = Color3.fromRGB(255, 150, 30), Yellow = Color3.fromRGB(255, 225, 45),
+    Green = Color3.fromRGB(60, 225, 110), Cyan = Color3.fromRGB(45, 210, 255), Blue = Color3.fromRGB(70, 125, 255),
+    Purple = Color3.fromRGB(175, 80, 255), Pink = Color3.fromRGB(255, 95, 185), White = Color3.fromRGB(255, 255, 255)
 }
 
 local function ParseRGBString(str)
@@ -617,9 +465,7 @@ local function ParseRGBString(str)
         table.insert(nums, math.clamp(tonumber(n) or 0, 0, 255))
         if #nums == 3 then break end
     end
-    if #nums == 3 then
-        return Color3.fromRGB(nums[1], nums[2], nums[3])
-    end
+    if #nums == 3 then return Color3.fromRGB(nums[1], nums[2], nums[3]) end
     return Color3.fromRGB(255, 60, 60)
 end
 
@@ -663,71 +509,47 @@ local RefreshIgnoredHighlights = nil
 
 local function SaveCurrentSettings()
     Settings.Synchronize = SynchronizeEnabled
-    Settings.AutoBuyEgg = AutoBuyEgg
-    Settings.AutoBuyEgg2 = AutoBuyEgg2
-    Settings.x3Eggs = x3Eggs
-    Settings.x8Eggs = x8Eggs
-    Settings.MaxEggs = MaxEggs
-    Settings.AutoFarm = AutoFarm
-    Settings.ClaimOrbs = ClaimOrbs
-    Settings.EggName = EggName
-    Settings.EggDelay = EggDelay
-    Settings.EggAmount = EggAmount
-    Settings.FarmMode = FarmMode
-    Settings.SelectedFarmModes = SelectedFarmModes
-    Settings.NearestCount = NearestCount
-    TargetName = NormalizeCommaList(TargetNameInput and TargetNameInput:GetValue() or TargetName)
-    Settings.TargetName = TargetName
-    Blacklist = NormalizeCommaList(BlacklistInput and BlacklistInput:GetValue() or Blacklist)
-    Settings.Blacklist = Blacklist
-    TargetArea = NormalizeCommaList(TargetAreaInput and TargetAreaInput:GetValue() or TargetArea)
-    Settings.TargetArea = TargetArea
+    Settings.AutoBuyEgg = AutoBuyEgg; Settings.AutoBuyEgg2 = AutoBuyEgg2
+    Settings.x3Eggs = x3Eggs; Settings.x8Eggs = x8Eggs; Settings.MaxEggs = MaxEggs
+    Settings.AutoFarm = AutoFarm; Settings.ClaimOrbs = ClaimOrbs
+    Settings.EggName = EggName; Settings.EggDelay = EggDelay; Settings.EggAmount = EggAmount
+    Settings.FarmMode = FarmMode; Settings.SelectedFarmModes = SelectedFarmModes
+    Settings.NearestCount = NearestCount; Settings.FarmDelay = FarmDelay
+    TargetName = NormalizeCommaList(TargetNameInput and TargetNameInput:GetValue() or TargetName); Settings.TargetName = TargetName
+    Blacklist = NormalizeCommaList(BlacklistInput and BlacklistInput:GetValue() or Blacklist); Settings.Blacklist = Blacklist
+    TargetArea = NormalizeCommaList(TargetAreaInput and TargetAreaInput:GetValue() or TargetArea); Settings.TargetArea = TargetArea
     Settings.PickDestination = PickDestination
-    Settings.HighlightIgnored = HighlightIgnored
-    Settings.HighlightColorPreset = HighlightColorPreset
-    HighlightCustomColor = CustomColorInput and CustomColorInput:GetValue() or HighlightCustomColor
-    Settings.HighlightCustomColor = HighlightCustomColor
-    Settings.AutoEnchant = AutoEnchant
-    Settings.EnchantDelay = EnchantDelay
-    if UIDInput then
-        SelectedUIDsSaved = UIDInput:GetValue() or ""
-    end
-    Settings.SelectedUIDs = SelectedUIDsSaved
-    Settings.TargetEnchants = TargetEnchants
-
-    if #GoldenTableData > 0 then
-        GoldenRows = CollectCraftRows(GoldenTableData, "Golden")
-    end
-    Settings.GoldenRows = GoldenRows
-    Settings.AutoGolden = AutoGolden
-
-    if #RainbowTableData > 0 then
-        RainbowRows = CollectCraftRows(RainbowTableData, "Rainbow")
-    end
-    Settings.RainbowRows = RainbowRows
-    Settings.AutoRainbow = AutoRainbow
-
-    if #FuseTableData > 0 then
-        FuseRows = CollectFuseRows()
-    end
-    Settings.FuseRows = FuseRows
-    Settings.AutoFuse = AutoFuse
-
+    Settings.HighlightIgnored = HighlightIgnored; Settings.HighlightColorPreset = HighlightColorPreset
+    HighlightCustomColor = CustomColorInput and CustomColorInput:GetValue() or HighlightCustomColor; Settings.HighlightCustomColor = HighlightCustomColor
+    Settings.AutoEnchant = AutoEnchant; Settings.EnchantDelay = EnchantDelay
+    if UIDInput then SelectedUIDsSaved = UIDInput:GetValue() or "" end
+    Settings.SelectedUIDs = SelectedUIDsSaved; Settings.TargetEnchants = TargetEnchants
+    if #GoldenTableData > 0 then GoldenRows = CollectCraftRows(GoldenTableData, "Golden") end
+    Settings.GoldenRows = GoldenRows; Settings.AutoGolden = AutoGolden
+    if #RainbowTableData > 0 then RainbowRows = CollectCraftRows(RainbowTableData, "Rainbow") end
+    Settings.RainbowRows = RainbowRows; Settings.AutoRainbow = AutoRainbow
+    if #FuseTableData > 0 then FuseRows = CollectFuseRows() end
+    Settings.FuseRows = FuseRows; Settings.AutoFuse = AutoFuse
     local path = GetSettingsPath()
-    if path then
-        pcall(function() writefile(path, HttpService:JSONEncode(Settings)) end)
-    end
-
-    if RefreshIgnoredHighlights then
-        pcall(RefreshIgnoredHighlights)
-    end
+    if path then pcall(function() writefile(path, HttpService:JSONEncode(Settings)) end) end
+    if RefreshIgnoredHighlights then pcall(RefreshIgnoredHighlights) end
 end
 
 _G.SaveAllCustomData = SaveCurrentSettings
 
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Z, Library = pcall(function() return require(ReplicatedStorage.Framework.Library) end)
-if not Z then Library = require(ReplicatedStorage:WaitForChild("Library")) end
+if not Z or type(Library) ~= "table" then
+    local okFw, fw = pcall(function() return ReplicatedStorage:FindFirstChild("Framework") end)
+    local lib = okFw and fw and fw:FindFirstChild("Library")
+    if lib then
+        local okReq, res = pcall(require, lib)
+        if okReq and type(res) == "table" then Library = res end
+    end
+end
+if type(Library) ~= "table" then
+    Library = require(ReplicatedStorage:WaitForChild("Library"))
+end
+
 local Network = Library.Network
 local PetCmds = Library.PetCmds
 local Save = Library.Save
@@ -736,25 +558,16 @@ local Shared = Library.Shared
 
 local function SafeGetSave()
     if not Save or type(Save.Get) ~= "function" then return nil end
-    local done = false
-    local result = nil
+    local done, result = false, nil
     task.spawn(function()
-        local ok, data = pcall(function()
-            return Save.Get()
-        end)
+        local ok, data = pcall(function() return Save.Get() end)
         if ok and type(data) == "table" then
-            if type(data.Save) == "table" and type(data.Pets) ~= "table" then
-                result = data.Save
-            else
-                result = data
-            end
+            result = (type(data.Save) == "table" and type(data.Pets) ~= "table") and data.Save or data
         end
         done = true
     end)
     local start = os.clock()
-    while not done and (os.clock() - start) < 3 do
-        task.wait()
-    end
+    while not done and (os.clock() - start) < 3 do task.wait() end
     RestoreIdentity()
     return result
 end
@@ -766,18 +579,12 @@ local function NormalizePetEntry(petKey, pet)
     local uid = pet.uid or pet.UID or pet.u or (type(petKey) == "string" and petKey) or tostring(petKey or "")
     if uid == "" then return nil end
     return {
-        raw = pet,
-        id = tostring(petId),
-        uid = tostring(uid),
-        nk = pet.nk or pet.Nickname or pet.nickname,
+        raw = pet, id = tostring(petId), uid = tostring(uid), nk = pet.nk or pet.Nickname or pet.nickname,
         r = pet.r == true or pet.Rainbow == true or pet.rb == true,
         g = pet.g == true or pet.Gold == true or pet.Golden == true or pet.gd == true,
-        dm = pet.dm == true or pet.DarkMatter == true,
-        sh = pet.sh == true or pet.Shiny == true,
-        hc = pet.hc == true or pet.Hardcore == true,
-        gh = pet.gh == true or pet.Ghost == true,
-        mj = pet.mj == true or pet.Majesty == true,
-        l = pet.l == true or pet.Locked == true,
+        dm = pet.dm == true or pet.DarkMatter == true, sh = pet.sh == true or pet.Shiny == true,
+        hc = pet.hc == true or pet.Hardcore == true, gh = pet.gh == true or pet.Ghost == true,
+        mj = pet.mj == true or pet.Majesty == true, l = pet.l == true or pet.Locked == true,
         powers = pet.powers or pet.Enchants or pet.enchants
     }
 end
@@ -785,60 +592,43 @@ end
 local function ExtractPetsFromSave(saveData)
     local list = {}
     if type(saveData) ~= "table" then return list end
-
     local containers = {}
-    if type(saveData.Pets) == "table" then
-        table.insert(containers, saveData.Pets)
-    end
+    if type(saveData.Pets) == "table" then table.insert(containers, saveData.Pets) end
     if type(saveData.Inventory) == "table" then
-        if type(saveData.Inventory.Pets) == "table" then
-            table.insert(containers, saveData.Inventory.Pets)
-        elseif type(saveData.Inventory.Pet) == "table" then
-            table.insert(containers, saveData.Inventory.Pet)
-        end
+        if type(saveData.Inventory.Pets) == "table" then table.insert(containers, saveData.Inventory.Pets)
+        elseif type(saveData.Inventory.Pet) == "table" then table.insert(containers, saveData.Inventory.Pet) end
     end
-
     local seenUid = {}
     for _, container in ipairs(containers) do
         for k, v in pairs(container) do
             local entry = NormalizePetEntry(k, v)
-            if entry and not seenUid[entry.uid] then
-                seenUid[entry.uid] = true
-                table.insert(list, entry)
-            end
+            if entry and not seenUid[entry.uid] then seenUid[entry.uid] = true; table.insert(list, entry) end
         end
     end
-
     return list
 end
 
 local Orbs = {}
 local EquippedPets = {}
-
 local HighlightTag = "EspaIgnoredCoinHighlight"
 
 local function ClearAllHighlights()
     local coinsFolder = Library.Things and Library.Things:FindFirstChild("Coins")
     if coinsFolder then
         for _, obj in ipairs(coinsFolder:GetDescendants()) do
-            if obj:IsA("Highlight") and obj.Name == HighlightTag then
-                pcall(function() obj:Destroy() end)
-            end
+            if obj:IsA("Highlight") and obj.Name == HighlightTag then pcall(function() obj:Destroy() end) end
         end
     end
     for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Highlight") and obj.Name == HighlightTag then
-            pcall(function() obj:Destroy() end)
-        end
+        if obj:IsA("Highlight") and obj.Name == HighlightTag then pcall(function() obj:Destroy() end) end
     end
 end
-
 _G.ClearEspaHighlights = ClearAllHighlights
 
 local function FindRemote(Folder, ScriptName, RemoteType, ArgsCount, NameFilter)
     RemoteType = RemoteType or 'Invoke'
-    local function findScript(Folder)
-        for _, child in ipairs(Folder:GetChildren()) do
+    local function findScript(f)
+        for _, child in ipairs(f:GetChildren()) do
             if child.Name == ScriptName then return child end
             if child:IsA("Folder") or child:IsA("ModuleScript") then
                 local found = findScript(child)
@@ -852,40 +642,18 @@ local function FindRemote(Folder, ScriptName, RemoteType, ArgsCount, NameFilter)
     local source = pcall(decompile, script) and decompile(script)
     if not source or source == "" then return nil end
     local foundRemotes, allRemotes = {}, {}
-    if RemoteType == 'Invoke' then
-        for remote, args in source:gmatch('Network%.Invoke%(["\']([^"\']+)["\']%,%s*(.-)%)') do
-            local count = 0
-            for _ in args:gmatch("[^,]+") do count = count + 1 end
-            table.insert(allRemotes, {name = remote, args = count})
-        end
-        for remote in source:gmatch('Network%.Invoke%(["\']([^"\']+)["\']%)') do
-            table.insert(allRemotes, {name = remote, args = 0})
-        end
-    else
-        for remote, args in source:gmatch('Network%.Fire%(["\']([^"\']+)["\']%,%s*(.-)%)') do
-            local count = 0
-            for _ in args:gmatch("[^,]+") do count = count + 1 end
-            table.insert(allRemotes, {name = remote, args = count})
-        end
-        for remote in source:gmatch('Network%.Fire%(["\']([^"\']+)["\']%)') do
-            table.insert(allRemotes, {name = remote, args = 0})
-        end
+    local pattern = RemoteType == 'Invoke' and 'Network%.Invoke%(["\']([^"\']+)["\']' or 'Network%.Fire%(["\']([^"\']+)["\']'
+    for remote in source:gmatch(pattern) do
+        table.insert(allRemotes, { name = remote, args = 0 })
     end
     if NameFilter and NameFilter ~= 'any' then
         for _, r in ipairs(allRemotes) do
-            if string.lower(r.name):find(string.lower(NameFilter)) then
-                table.insert(foundRemotes, r)
-            end
+            if string.lower(r.name):find(string.lower(NameFilter)) then table.insert(foundRemotes, r) end
         end
     else
         foundRemotes = allRemotes
     end
-    if #foundRemotes == 0 then return nil end
-    if ArgsCount == 'any' or ArgsCount == nil then return foundRemotes[1].name end
-    for _, r in ipairs(foundRemotes) do
-        if r.args == ArgsCount then return r.name end
-    end
-    return nil
+    return foundRemotes[1] and foundRemotes[1].name or nil
 end
 
 local EggRemote = FindRemote(LocalPlayer.PlayerScripts, 'Eggs', 'Invoke', 'any', 'Buy') or 'Buy Egg'
@@ -900,32 +668,16 @@ local EnchantRemote = FindRemote(LocalPlayer.PlayerScripts, 'Enchant Pets', 'Inv
 
 local ImGui = loadstring(game:HttpGet('https://raw.githubusercontent.com/dinareh/Depthso-Roblox-ImGui/refs/heads/main/ImGui.lua'))()
 
-_G.Window = ImGui:CreateWindow({
-    Title = 'Espa Hub Automatic',
-    Size = UDim2.new(0, 420, 0, 470),
-    Position = UDim2.new(0.5, 0, 0, 70)
-})
+_G.Window = ImGui:CreateWindow({ Title = 'Espa Hub Automatic', Size = UDim2.new(0, 420, 0, 470), Position = UDim2.new(0.5, 0, 0, 70) })
 _G.Window:SetVisible(false)
 _G.Window:Center()
 
 _G.Window.CloseCallback = function()
-    _G.StopHub = true
-    _G.EspaIngame = false
-    PickingCoin = false
-    ClearAllHighlights()
-    ClearSyncVisuals()
-    SaveCurrentSettings()
-    _G.AutoBuyEgg = false
-    _G.AutoBuyEgg2 = false
-    _G.x3Eggs = false
-    _G.x8Eggs = false
-    _G.MaxEggs = false
-    _G.AutoFarm = false
-    _G.ClaimOrbs = false
-    _G.AutoEnchant = false
-    _G.AutoFuse = false
-    _G.AutoGolden = false
-    _G.AutoRainbow = false
+    _G.StopHub = true; _G.EspaIngame = false; PickingCoin = false
+    ClearAllHighlights(); ClearSyncVisuals(); SaveCurrentSettings()
+    _G.AutoBuyEgg = false; _G.AutoBuyEgg2 = false; _G.x3Eggs = false; _G.x8Eggs = false; _G.MaxEggs = false
+    _G.AutoFarm = false; _G.SingleFarm = false; _G.ClaimOrbs = false
+    _G.AutoEnchant = false; _G.AutoFuse = false; _G.AutoGolden = false; _G.AutoRainbow = false
 end
 
 local Modal = ImGui:CreateModal({ Title = 'Espa Hub', Size = UDim2.new(0, 350, 0, 100) })
@@ -943,15 +695,9 @@ Row:Button({ Text = 'Yes', Callback = function()
             if type(up2) == "function" then hookfunction(up2, function(...) return true end) end
         end
     end)
-    Modal:Close()
-    task.wait(0.5)
-    _G.Window:SetVisible(true)
+    Modal:Close(); task.wait(0.5); _G.Window:SetVisible(true)
 end })
-Row:Button({ Text = 'No', Callback = function()
-    Modal:Close()
-    task.wait(0.5)
-    _G.Window:SetVisible(true)
-end })
+Row:Button({ Text = 'No', Callback = function() Modal:Close(); task.wait(0.5); _G.Window:SetVisible(true) end })
 
 local MainTab = _G.Window:CreateTab({ Name = 'Main' })
 local GoldenTab = _G.Window:CreateTab({ Name = 'Golden' })
@@ -960,70 +706,43 @@ local FuseTab = _G.Window:CreateTab({ Name = 'Fuse' })
 local EnchantTab = _G.Window:CreateTab({ Name = 'Enchant' })
 _G.Window:ShowTab(MainTab)
 
-MainTab:Checkbox({ Label = 'Synchronize', Value = SynchronizeEnabled,
-    Callback = function(self, Value) SetSynchronizeState(Value); SaveCurrentSettings() end })
+MainTab:Checkbox({ Label = 'Synchronize', Value = SynchronizeEnabled, Callback = function(self, Value) SetSynchronizeState(Value); SaveCurrentSettings() end })
 MainTab:Separator()
-
 SetSynchronizeState(SynchronizeEnabled)
 
-MainTab:InputText({ Label = 'Egg Name (Method 1 & 2)', PlaceHolder = 'Cracked Egg', Value = EggName,
-    Callback = function(self) EggName = self:GetValue(); SaveCurrentSettings() end })
-MainTab:InputText({ Label = 'Delay (Method 1 & 2)', PlaceHolder = '1', Value = tostring(EggDelay),
-    Callback = function(self) local val = tonumber(self:GetValue()); if val and val > 0 then EggDelay = val; SaveCurrentSettings() end end })
-MainTab:Checkbox({ Label = 'Auto Buy Egg (Method 1)', Value = AutoBuyEgg,
-    Callback = function(self, Value) _G.AutoBuyEgg = Value; AutoBuyEgg = Value; SaveCurrentSettings() end })
-MainTab:Checkbox({ Label = 'x3 Eggs (Method 1)', Value = x3Eggs,
-    Callback = function(self, Value) _G.x3Eggs = Value; x3Eggs = Value; SaveCurrentSettings() end })
-MainTab:Checkbox({ Label = 'x8 Eggs (Method 1)', Value = x8Eggs,
-    Callback = function(self, Value) _G.x8Eggs = Value; x8Eggs = Value; SaveCurrentSettings() end })
-MainTab:Checkbox({ Label = 'Max Eggs (Method 1)', Value = MaxEggs,
-    Callback = function(self, Value) _G.MaxEggs = Value; MaxEggs = Value; SaveCurrentSettings() end })
-MainTab:InputText({ Label = 'Egg Amount (Method 2)', PlaceHolder = '1', Value = tostring(EggAmount),
-    Callback = function(self) local vall = tonumber(self:GetValue()); if vall and vall > 0 then EggAmount = vall; SaveCurrentSettings() end end })
-MainTab:Checkbox({ Label = 'Auto Buy Egg (Method 2)', Value = AutoBuyEgg2,
-    Callback = function(self, Value) _G.AutoBuyEgg2 = Value; AutoBuyEgg2 = Value; SaveCurrentSettings() end })
-MainTab:Button({
-    Text = 'Disable Animation',
-    Callback = function()
-        pcall(function()
-            local signal = Network and Network.Fired and Network.Fired("Open Egg")
-            if signal and type(getconnections) == "function" then
-                local connections = getconnections(signal)
-                if type(connections) == "table" then
-                    for _, con in ipairs(connections) do
-                        pcall(function()
-                            if con and con.Disconnect then
-                                con:Disconnect()
-                            elseif con and con.Disable then
-                                con:Disable()
-                            end
-                        end)
-                    end
-                end
+MainTab:InputText({ Label = 'Egg Name (Method 1 & 2)', PlaceHolder = 'Cracked Egg', Value = EggName, Callback = function(self) EggName = self:GetValue(); SaveCurrentSettings() end })
+MainTab:InputText({ Label = 'Delay (Method 1 & 2)', PlaceHolder = '1', Value = tostring(EggDelay), Callback = function(self) local val = tonumber(self:GetValue()); if val and val > 0 then EggDelay = val; SaveCurrentSettings() end end })
+MainTab:Checkbox({ Label = 'Auto Buy Egg (Method 1)', Value = AutoBuyEgg, Callback = function(self, Value) _G.AutoBuyEgg = Value; AutoBuyEgg = Value; SaveCurrentSettings() end })
+MainTab:Checkbox({ Label = 'x3 Eggs (Method 1)', Value = x3Eggs, Callback = function(self, Value) _G.x3Eggs = Value; x3Eggs = Value; SaveCurrentSettings() end })
+MainTab:Checkbox({ Label = 'x8 Eggs (Method 1)', Value = x8Eggs, Callback = function(self, Value) _G.x8Eggs = Value; x8Eggs = Value; SaveCurrentSettings() end })
+MainTab:Checkbox({ Label = 'Max Eggs (Method 1)', Value = MaxEggs, Callback = function(self, Value) _G.MaxEggs = Value; MaxEggs = Value; SaveCurrentSettings() end })
+MainTab:InputText({ Label = 'Egg Amount (Method 2)', PlaceHolder = '1', Value = tostring(EggAmount), Callback = function(self) local vall = tonumber(self:GetValue()); if vall and vall > 0 then EggAmount = vall; SaveCurrentSettings() end end })
+MainTab:Checkbox({ Label = 'Auto Buy Egg (Method 2)', Value = AutoBuyEgg2, Callback = function(self, Value) _G.AutoBuyEgg2 = Value; AutoBuyEgg2 = Value; SaveCurrentSettings() end })
+MainTab:Button({ Text = 'Disable Animation', Callback = function()
+    pcall(function()
+        local signal = Network and Network.Fired and Network.Fired("Open Egg")
+        if signal and type(getconnections) == "function" then
+            for _, con in ipairs(getconnections(signal)) do
+                pcall(function() if con.Disconnect then con:Disconnect() elseif con.Disable then con:Disable() end end)
             end
-        end)
-    end
-})
+        end
+    end)
+end })
 MainTab:Separator()
-MainTab:Checkbox({ Label = 'Claim Orbs', Value = ClaimOrbs,
-    Callback = function(self, Value) _G.ClaimOrbs = Value; ClaimOrbs = Value; SaveCurrentSettings() end })
-MainTab:Checkbox({ Label = 'Auto Farm', Value = AutoFarm,
-    Callback = function(self, Value) _G.AutoFarm = Value; AutoFarm = Value; SaveCurrentSettings() end })
+MainTab:Checkbox({ Label = 'Claim Orbs', Value = ClaimOrbs, Callback = function(self, Value) _G.ClaimOrbs = Value; ClaimOrbs = Value; SaveCurrentSettings() end })
+MainTab:Checkbox({ Label = 'Auto Farm', Value = AutoFarm, Callback = function(self, Value) _G.AutoFarm = Value; AutoFarm = Value; SaveCurrentSettings() end })
 MainTab:Separator()
 
 local FarmModesSection = MainTab:CollapsingHeader({ Title = 'Farm Modes', Open = false })
-local AllFarmModes = { "Nearest", "Random", "Gems", "Name", "Area", "Blacklist" }
+local AllFarmModes = { "Nearest", "Random", "Gems", "Name", "Area", "Blacklist", "Single" }
 for _, modeName in ipairs(AllFarmModes) do
     FarmModesSection:Checkbox({
-        Label = modeName,
-        Value = SelectedFarmModes[modeName] == true,
+        Label = modeName, Value = SelectedFarmModes[modeName] == true,
         Callback = function(self, Value)
             SelectedFarmModes[modeName] = Value
+            if modeName == "Single" then _G.SingleFarm = Value end
             for _, m in ipairs(AllFarmModes) do
-                if SelectedFarmModes[m] then
-                    FarmMode = m
-                    break
-                end
+                if SelectedFarmModes[m] then FarmMode = m; break end
             end
             SaveCurrentSettings()
         end
@@ -1031,159 +750,59 @@ for _, modeName in ipairs(AllFarmModes) do
 end
 
 local FarmSettingsSection = MainTab:CollapsingHeader({ Title = 'Farm Settings', Open = false })
-
-FarmSettingsSection:InputText({ Label = 'Nearest Count', PlaceHolder = '10', Value = tostring(NearestCount),
-    Callback = function(self) local val = tonumber(self:GetValue()); if val then NearestCount = val; SaveCurrentSettings() end end })
-
-TargetNameInput = FarmSettingsSection:InputText({ Label = 'Target Name', PlaceHolder = 'Chest, Present', Value = TargetName,
-    Callback = function(self)
-        local norm = NormalizeCommaList(self:GetValue())
-        TargetName = norm
-        SaveCurrentSettings()
-    end })
-
-BlacklistInput = FarmSettingsSection:InputText({ Label = 'Blacklist', PlaceHolder = 'Chest, Present', Value = Blacklist,
-    Callback = function(self)
-        local norm = NormalizeCommaList(self:GetValue())
-        Blacklist = norm
-        SaveCurrentSettings()
-    end })
-
-TargetAreaInput = FarmSettingsSection:InputText({ Label = 'Target Area', PlaceHolder = 'Spawn, Fantasy, Tech', Value = TargetArea,
-    Callback = function(self)
-        local norm = NormalizeCommaList(self:GetValue())
-        TargetArea = norm
-        SaveCurrentSettings()
-    end })
-
-FarmSettingsSection:Combo({
-    Label = 'Add Clicked Coin To',
-    Items = { "Target Name", "Blacklist" },
-    Selected = PickDestination,
-    Callback = function(self, Value)
-        PickDestination = Value
-        SaveCurrentSettings()
-    end
-})
+FarmSettingsSection:InputText({ Label = 'Nearest Count', PlaceHolder = '10', Value = tostring(NearestCount), Callback = function(self) local val = tonumber(self:GetValue()); if val then NearestCount = val; SaveCurrentSettings() end end })
+FarmSettingsSection:InputText({ Label = 'Farm Delay', PlaceHolder = '0.05', Value = tostring(FarmDelay), Callback = function(self) local val = tonumber(self:GetValue()); if val and val >= 0.01 then FarmDelay = val; SaveCurrentSettings() end end })
+TargetNameInput = FarmSettingsSection:InputText({ Label = 'Target Name', PlaceHolder = 'Chest, Present', Value = TargetName, Callback = function(self) TargetName = NormalizeCommaList(self:GetValue()); SaveCurrentSettings() end })
+BlacklistInput = FarmSettingsSection:InputText({ Label = 'Blacklist', PlaceHolder = 'Chest, Present', Value = Blacklist, Callback = function(self) Blacklist = NormalizeCommaList(self:GetValue()); SaveCurrentSettings() end })
+TargetAreaInput = FarmSettingsSection:InputText({ Label = 'Target Area', PlaceHolder = 'Spawn, Fantasy, Tech', Value = TargetArea, Callback = function(self) TargetArea = NormalizeCommaList(self:GetValue()); SaveCurrentSettings() end })
+FarmSettingsSection:Combo({ Label = 'Add Clicked Coin To', Items = { "Target Name", "Blacklist" }, Selected = PickDestination, Callback = function(self, Value) PickDestination = Value; SaveCurrentSettings() end })
 
 local function ReadCoinDisplayName(coinRoot)
     if not coinRoot then return nil end
-
-    local attrName = coinRoot:GetAttribute("Name")
-    if type(attrName) == "string" and attrName ~= "" then
-        return attrName
+    for _, attr in ipairs({ "Name", "CoinName" }) do
+        local v = coinRoot:GetAttribute(attr)
+        if type(v) == "string" and v ~= "" then return v end
     end
-
-    local attrCoinName = coinRoot:GetAttribute("CoinName")
-    if type(attrCoinName) == "string" and attrCoinName ~= "" then
-        return attrCoinName
-    end
-
     local nameChild = coinRoot:FindFirstChild("Name")
-    if nameChild and (nameChild:IsA("StringValue") or nameChild:IsA("ValueBase")) and tostring(nameChild.Value) ~= "" then
-        return tostring(nameChild.Value)
-    end
-
+    if nameChild and nameChild:IsA("ValueBase") and tostring(nameChild.Value) ~= "" then return tostring(nameChild.Value) end
     local coinModel = coinRoot:FindFirstChild("Coin")
     if coinModel then
-        local mAttrName = coinModel:GetAttribute("Name")
-        if type(mAttrName) == "string" and mAttrName ~= "" then
-            return mAttrName
-        end
-        local mNameChild = coinModel:FindFirstChild("Name")
-        if mNameChild and (mNameChild:IsA("StringValue") or mNameChild:IsA("ValueBase")) and tostring(mNameChild.Value) ~= "" then
-            return tostring(mNameChild.Value)
-        end
+        local mAttr = coinModel:GetAttribute("Name")
+        if type(mAttr) == "string" and mAttr ~= "" then return mAttr end
     end
-
     return nil
 end
 
 local function FindCoinRootFromHit(targetInstance)
     if not targetInstance then return nil end
     local coinsFolder = Library.Things and Library.Things:FindFirstChild("Coins")
-    if not coinsFolder then return nil end
-    if not targetInstance:IsDescendantOf(coinsFolder) then return nil end
-
+    if not coinsFolder or not targetInstance:IsDescendantOf(coinsFolder) then return nil end
     local current = targetInstance
-    while current and current.Parent ~= coinsFolder do
-        current = current.Parent
-    end
-
-    if current and current.Parent == coinsFolder then
-        return current
-    end
-    return nil
+    while current and current.Parent ~= coinsFolder do current = current.Parent end
+    return (current and current.Parent == coinsFolder) and current or nil
 end
 
-local function ExtractClickedCoinName(targetInstance)
-    local coinRoot = FindCoinRootFromHit(targetInstance)
-    if not coinRoot then return nil end
-    return ReadCoinDisplayName(coinRoot)
-end
-
-PickCoinButton = FarmSettingsSection:Button({
-    Text = 'Pick Coin (Click in Game)',
-    Callback = function()
-        PickingCoin = not PickingCoin
-        if PickingCoin then
-            SetButtonLabel(PickCoinButton, 'Click a coin in game...')
-        else
-            SetButtonLabel(PickCoinButton, 'Pick Coin (Click in Game)')
-        end
-    end
-})
-
-FarmSettingsSection:Checkbox({
-    Label = 'Highlight Ignored Coins',
-    Value = HighlightIgnored,
-    Callback = function(self, Value)
-        HighlightIgnored = Value
-        SaveCurrentSettings()
-    end
-})
-
-FarmSettingsSection:Combo({
-    Label = 'Highlight Color',
-    Items = { "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "White", "Custom" },
-    Selected = HighlightColorPreset,
-    Callback = function(self, Value)
-        HighlightColorPreset = Value
-        SaveCurrentSettings()
-    end
-})
-
-CustomColorInput = FarmSettingsSection:InputText({
-    Label = 'Custom RGB',
-    PlaceHolder = '255, 60, 60',
-    Value = HighlightCustomColor,
-    Callback = function(self)
-        HighlightCustomColor = self:GetValue() or ""
-        SaveCurrentSettings()
-    end
-})
+PickCoinButton = FarmSettingsSection:Button({ Text = 'Pick Coin (Click in Game)', Callback = function()
+    PickingCoin = not PickingCoin
+    SetButtonLabel(PickCoinButton, PickingCoin and 'Click a coin in game...' or 'Pick Coin (Click in Game)')
+end })
+FarmSettingsSection:Checkbox({ Label = 'Highlight Ignored Coins', Value = HighlightIgnored, Callback = function(self, Value) HighlightIgnored = Value; SaveCurrentSettings() end })
+FarmSettingsSection:Combo({ Label = 'Highlight Color', Items = { "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink", "White", "Custom" }, Selected = HighlightColorPreset, Callback = function(self, Value) HighlightColorPreset = Value; SaveCurrentSettings() end })
+CustomColorInput = FarmSettingsSection:InputText({ Label = 'Custom RGB', PlaceHolder = '255, 60, 60', Value = HighlightCustomColor, Callback = function(self) HighlightCustomColor = self:GetValue() or ""; SaveCurrentSettings() end })
 
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-    if not PickingCoin then return end
-    if gameProcessed then return end
+    if not PickingCoin or gameProcessed then return end
     if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
         PickingCoin = false
-        task.defer(function()
-            SetButtonLabel(PickCoinButton, 'Pick Coin (Click in Game)')
-        end)
-
-        local pickedName = ExtractClickedCoinName(Mouse.Target)
+        task.defer(function() SetButtonLabel(PickCoinButton, 'Pick Coin (Click in Game)') end)
+        local pickedName = ReadCoinDisplayName(FindCoinRootFromHit(Mouse.Target))
         if pickedName and pickedName ~= "" then
             if PickDestination == "Blacklist" then
-                local cur = BlacklistInput and BlacklistInput:GetValue() or Blacklist
-                local updated = AppendUniqueCommaValue(cur, pickedName)
-                Blacklist = updated
-                if BlacklistInput then pcall(function() BlacklistInput:SetValue(updated) end) end
+                Blacklist = AppendUniqueCommaValue(BlacklistInput and BlacklistInput:GetValue() or Blacklist, pickedName)
+                if BlacklistInput then pcall(function() BlacklistInput:SetValue(Blacklist) end) end
             else
-                local cur = TargetNameInput and TargetNameInput:GetValue() or TargetName
-                local updated = AppendUniqueCommaValue(cur, pickedName)
-                TargetName = updated
-                if TargetNameInput then pcall(function() TargetNameInput:SetValue(updated) end) end
+                TargetName = AppendUniqueCommaValue(TargetNameInput and TargetNameInput:GetValue() or TargetName, pickedName)
+                if TargetNameInput then pcall(function() TargetNameInput:SetValue(TargetName) end) end
             end
             SaveCurrentSettings()
         end
@@ -1193,52 +812,33 @@ end)
 local function MatchesAnyToken(textLower, tokens)
     if #tokens == 0 then return false end
     for _, token in ipairs(tokens) do
-        if string.find(textLower, token, 1, true) then
-            return true
-        end
+        if string.find(textLower, token, 1, true) then return true end
     end
     return false
 end
 
 local function GetCoinHighlightTarget(coinRoot)
-    if not coinRoot then return nil end
-    local coinObj = coinRoot:FindFirstChild("Coin")
-    if coinObj and (coinObj:IsA("Model") or coinObj:IsA("BasePart")) then
-        return coinObj
-    end
-    return nil
+    local coinObj = coinRoot and coinRoot:FindFirstChild("Coin")
+    return (coinObj and (coinObj:IsA("Model") or coinObj:IsA("BasePart"))) and coinObj or nil
 end
 
 local function ApplyHighlightToCoinRoot(coinRoot, color)
     local adornee = GetCoinHighlightTarget(coinRoot)
     if not adornee then return end
-    local hl = adornee:FindFirstChild(HighlightTag)
-    if not hl then
-        hl = Instance.new("Highlight")
-        hl.Name = HighlightTag
-        hl.Parent = adornee
-    end
-    hl.FillColor = color
-    hl.OutlineColor = color
-    hl.FillTransparency = 0.45
-    hl.OutlineTransparency = 0
+    local hl = adornee:FindFirstChild(HighlightTag) or Instance.new("Highlight")
+    hl.Name = HighlightTag; hl.Parent = adornee; hl.FillColor = color; hl.OutlineColor = color; hl.FillTransparency = 0.45; hl.OutlineTransparency = 0
 end
 
 local function IsInstanceBlacklisted(coinRoot, blacklistLower)
     if #blacklistLower == 0 then return false end
     local parts = { tostring(coinRoot.Name) }
     local displayName = ReadCoinDisplayName(coinRoot)
-    if displayName then
-        table.insert(parts, displayName)
-    end
+    if displayName then table.insert(parts, displayName) end
     return MatchesAnyToken(string.lower(table.concat(parts, " ")), blacklistLower)
 end
 
 RefreshIgnoredHighlights = function()
-    if _G.StopHub or not HighlightIgnored then
-        ClearAllHighlights()
-        return
-    end
+    if _G.StopHub or not HighlightIgnored then ClearAllHighlights(); return end
     local coinsFolder = Library.Things and Library.Things:FindFirstChild("Coins")
     if not coinsFolder then return end
     local blacklistLower = ParseCommaLower(BlacklistInput and BlacklistInput:GetValue() or Blacklist)
@@ -1248,10 +848,8 @@ RefreshIgnoredHighlights = function()
             ApplyHighlightToCoinRoot(child, color)
         else
             local targetAdornee = GetCoinHighlightTarget(child)
-            if targetAdornee then
-                local existing = targetAdornee:FindFirstChild(HighlightTag)
-                if existing then pcall(function() existing:Destroy() end) end
-            end
+            local existing = targetAdornee and targetAdornee:FindFirstChild(HighlightTag)
+            if existing then pcall(function() existing:Destroy() end) end
         end
     end
 end
@@ -1259,44 +857,28 @@ end
 local function MatchesPetName(pet, targetName)
     if not pet or not pet.id or targetName == "" then return false end
     local targetLower = string.lower(targetName)
-    local petIdLower = string.lower(tostring(pet.id))
-    if petIdLower == targetLower or string.find(petIdLower, targetLower, 1, true) then
-        return true
-    end
+    if string.find(string.lower(tostring(pet.id)), targetLower, 1, true) then return true end
     local def = Directory.Pets and Directory.Pets[tostring(pet.id)]
-    if def and def.name then
-        local defNameLower = string.lower(tostring(def.name))
-        if defNameLower == targetLower or string.find(defNameLower, targetLower, 1, true) then
-            return true
-        end
-    end
-    return false
+    return def and def.name and string.find(string.lower(tostring(def.name)), targetLower, 1, true) ~= nil
 end
 
 local function CraftMachineRows(tableData, isRainbow)
-    local saveData = SafeGetSave()
-    local petsData = ExtractPetsFromSave(saveData)
+    local petsData = ExtractPetsFromSave(SafeGetSave())
     if #petsData == 0 then return end
-
     local odds = isRainbow and ((Shared and Shared.RainbowMachineOdds) or {}) or ((Shared and Shared.GoldMachineOdds) or {})
     local remote = isRainbow and RainbowRemote or GoldenRemote
     local PetsDir = Directory.Pets or {}
-
     for _, rowData in ipairs(tableData) do
         local targetName = rowData.Name:GetValue()
         local customAmount = tonumber(rowData.Amount:GetValue())
         local amount = (customAmount and customAmount > 0) and customAmount or #odds
-
         if targetName ~= "" and amount > 0 then
             local groups = {}
             for _, pet in ipairs(petsData) do
                 local def = PetsDir[tostring(pet.id)]
                 if pet and pet.uid and not pet.l and def and MatchesPetName(pet, targetName) then
                     if not (def.isPremium or def.rarity == "Exclusive" or def.rarity == "Event" or def.isGift) then
-                        local isGold = pet.g == true and not pet.r and not pet.dm and not pet.gh and not pet.mj
-                        local isNormal = not pet.g and not pet.r and not pet.dm and not pet.gh and not pet.mj
-                        local okVariant = isRainbow and isGold or isNormal
-
+                        local okVariant = isRainbow and (pet.g == true and not pet.r and not pet.dm) or (not pet.g and not pet.r and not pet.dm)
                         if okVariant then
                             local key = tostring(pet.id) .. "|" .. tostring(pet.sh == true) .. "|" .. tostring(pet.hc == true)
                             groups[key] = groups[key] or {}
@@ -1305,17 +887,11 @@ local function CraftMachineRows(tableData, isRainbow)
                     end
                 end
             end
-
             for _, uidList in pairs(groups) do
                 if #uidList >= amount then
                     local chosen = {}
-                    for i = 1, amount do
-                        chosen[i] = uidList[i]
-                    end
-                    task.spawn(function()
-                        task.wait(0.1)
-                        pcall(function() Network.Invoke(remote, chosen) end)
-                    end)
+                    for i = 1, amount do chosen[i] = uidList[i] end
+                    task.spawn(function() task.wait(0.1); pcall(function() Network.Invoke(remote, chosen) end) end)
                     break
                 end
             end
@@ -1324,293 +900,98 @@ local function CraftMachineRows(tableData, isRainbow)
 end
 
 local function FusePets()
-    local saveData = SafeGetSave()
-    local petsData = ExtractPetsFromSave(saveData)
+    local petsData = ExtractPetsFromSave(SafeGetSave())
     if #petsData == 0 then return end
-
     for _, rowData in ipairs(FuseTableData) do
         local targetName = rowData.Name:GetValue()
         local targetVariant = rowData.Variant:GetValue()
         local amount = tonumber(rowData.Amount:GetValue())
-
         if targetName ~= "" and amount and amount > 0 then
             local matched = {}
             for _, pet in ipairs(petsData) do
                 if pet and pet.uid and not pet.l and MatchesPetName(pet, targetName) then
-                    local isGolden = pet.g == true
-                    local isRainbow = pet.r == true
+                    local isGolden, isRainbow = pet.g == true, pet.r == true
                     local isDefault = not isGolden and not isRainbow and not pet.dm
-
-                    local variantMatch =
-                        (targetVariant == "Default" and isDefault)
-                        or (targetVariant == "Golden" and isGolden)
-                        or (targetVariant == "Rainbow" and isRainbow)
-
-                    if variantMatch then
+                    if (targetVariant == "Default" and isDefault) or (targetVariant == "Golden" and isGolden) or (targetVariant == "Rainbow" and isRainbow) then
                         table.insert(matched, pet.uid)
                     end
                 end
             end
-
             if #matched >= amount then
                 local uids = {}
-                for i = 1, amount do
-                    table.insert(uids, matched[i])
-                end
-                task.spawn(function()
-                    task.wait(0.1)
-                    pcall(function() Network.Invoke(FuseRemote, uids) end)
-                end)
+                for i = 1, amount do table.insert(uids, matched[i]) end
+                task.spawn(function() task.wait(0.1); pcall(function() Network.Invoke(FuseRemote, uids) end) end)
             end
         end
     end
 end
 
 local function BuildSimpleCraftTab(tab, tableData, savedRows, isRainbow, actionText, autoVarName, onAction)
-    local tbl = tab:Table({
-        RowBackground = true,
-        Border = false,
-        RowsFill = false,
-        Size = UDim2.fromScale(1, 0)
-    })
-
+    local tbl = tab:Table({ RowBackground = true, Border = false, RowsFill = false, Size = UDim2.fromScale(1, 0) })
     local function createRow(data)
         data = data or {}
         local Row = tbl:CreateRow()
-
-        local NameColumn = Row:CreateColumn()
-        NameColumn.Size = UDim2.new(0.58, 0, 0, 30)
-        local NameInput = NameColumn:InputText({
-            PlaceHolder = "Pet Name",
-            Value = data.Name or "",
-            Size = UDim2.new(1, 0, 0, 30),
-            Callback = function() SaveCurrentSettings() end
-        })
-
-        local AmountColumn = Row:CreateColumn()
-        AmountColumn.Size = UDim2.new(0.24, 0, 0, 30)
-        local AmountInput = AmountColumn:InputText({
-            PlaceHolder = "Amount",
-            Value = data.Amount or "",
-            Size = UDim2.new(1, 0, 0, 30),
-            Callback = function() SaveCurrentSettings() end
-        })
-
-        local DeleteColumn = Row:CreateColumn()
-        DeleteColumn.Size = UDim2.new(0.18, 0, 0, 30)
-
-        local rowData = {
-            Name = NameInput,
-            Mode = isRainbow and "Rainbow" or "Golden",
-            Amount = AmountInput,
-            Row = Row
-        }
+        local NameColumn = Row:CreateColumn(); NameColumn.Size = UDim2.new(0.58, 0, 0, 30)
+        local NameInput = NameColumn:InputText({ PlaceHolder = "Pet Name", Value = data.Name or "", Size = UDim2.new(1, 0, 0, 30), Callback = function() SaveCurrentSettings() end })
+        local AmountColumn = Row:CreateColumn(); AmountColumn.Size = UDim2.new(0.24, 0, 0, 30)
+        local AmountInput = AmountColumn:InputText({ PlaceHolder = "Amount", Value = data.Amount or "", Size = UDim2.new(1, 0, 0, 30), Callback = function() SaveCurrentSettings() end })
+        local DeleteColumn = Row:CreateColumn(); DeleteColumn.Size = UDim2.new(0.18, 0, 0, 30)
+        local rowData = { Name = NameInput, Mode = isRainbow and "Rainbow" or "Golden", Amount = AmountInput, Row = Row }
         table.insert(tableData, rowData)
-
-        DeleteColumn:Button({
-            Text = "Del",
-            Size = UDim2.new(1, -4, 0, 28),
-            Callback = function()
-                Row:Remove()
-                for i, v in ipairs(tableData) do
-                    if v == rowData then
-                        table.remove(tableData, i)
-                        break
-                    end
-                end
-                SaveCurrentSettings()
-            end
-        })
-
+        DeleteColumn:Button({ Text = "Del", Size = UDim2.new(1, -4, 0, 28), Callback = function()
+            Row:Remove()
+            for i, v in ipairs(tableData) do if v == rowData then table.remove(tableData, i); break end end
+            SaveCurrentSettings()
+        end })
         return rowData
     end
-
-    if #savedRows > 0 then
-        for _, rData in ipairs(savedRows) do
-            createRow(rData)
-        end
-    else
-        createRow()
-    end
-
+    if #savedRows > 0 then for _, rData in ipairs(savedRows) do createRow(rData) end else createRow() end
     local actionRow = tab:Row()
-    actionRow:Button({
-        Text = "Add",
-        Size = UDim2.new(0, 60, 0, 30),
-        Callback = function()
-            createRow()
-            SaveCurrentSettings()
-        end
-    })
-    actionRow:Button({
-        Text = actionText,
-        Size = UDim2.new(0, 80, 0, 30),
-        Callback = function()
-            onAction()
-        end
-    })
-
-    local initialAuto = (autoVarName == "Golden" and AutoGolden)
-        or (autoVarName == "Rainbow" and AutoRainbow)
-        or false
-
-    actionRow:Checkbox({
-        Label = "Auto " .. actionText,
-        Value = initialAuto,
-        Callback = function(self, Value)
-            if autoVarName == "Golden" then
-                AutoGolden = Value
-                _G.AutoGolden = Value
-            elseif autoVarName == "Rainbow" then
-                AutoRainbow = Value
-                _G.AutoRainbow = Value
-            end
-            SaveCurrentSettings()
-        end
-    })
+    actionRow:Button({ Text = "Add", Size = UDim2.new(0, 60, 0, 30), Callback = function() createRow(); SaveCurrentSettings() end })
+    actionRow:Button({ Text = actionText, Size = UDim2.new(0, 80, 0, 30), Callback = function() onAction() end })
+    local initialAuto = (autoVarName == "Golden" and AutoGolden) or (autoVarName == "Rainbow" and AutoRainbow) or false
+    actionRow:Checkbox({ Label = "Auto " .. actionText, Value = initialAuto, Callback = function(self, Value)
+        if autoVarName == "Golden" then AutoGolden = Value; _G.AutoGolden = Value else AutoRainbow = Value; _G.AutoRainbow = Value end
+        SaveCurrentSettings()
+    end })
     actionRow:Fill()
-
-    tab:Label({
-        Text = "Empty Amount uses machine odds count",
-        TextColor3 = Color3.fromRGB(200, 200, 200),
-        Size = UDim2.new(1, 0, 0, 20)
-    })
+    tab:Label({ Text = "Empty Amount uses machine odds count", TextColor3 = Color3.fromRGB(200, 200, 200), Size = UDim2.new(1, 0, 0, 20) })
 end
 
-BuildSimpleCraftTab(GoldenTab, GoldenTableData, GoldenRows, false, "Golden", "Golden", function()
-    CraftMachineRows(GoldenTableData, false)
-end)
+BuildSimpleCraftTab(GoldenTab, GoldenTableData, GoldenRows, false, "Golden", "Golden", function() CraftMachineRows(GoldenTableData, false) end)
+BuildSimpleCraftTab(RainbowTab, RainbowTableData, RainbowRows, true, "Rainbow", "Rainbow", function() CraftMachineRows(RainbowTableData, true) end)
 
-BuildSimpleCraftTab(RainbowTab, RainbowTableData, RainbowRows, true, "Rainbow", "Rainbow", function()
-    CraftMachineRows(RainbowTableData, true)
-end)
-
-local FuseTable = FuseTab:Table({
-    RowBackground = true,
-    Border = false,
-    RowsFill = false,
-    Size = UDim2.fromScale(1, 0)
-})
-
+local FuseTable = FuseTab:Table({ RowBackground = true, Border = false, RowsFill = false, Size = UDim2.fromScale(1, 0) })
 local function CreateFuseRow(data)
     data = data or {}
     local Row = FuseTable:CreateRow()
-
-    local NameColumn = Row:CreateColumn()
-    NameColumn.Size = UDim2.new(0.36, 0, 0, 30)
-    local NameInput = NameColumn:InputText({
-        PlaceHolder = "Pet Name",
-        Value = data.Name or "",
-        Size = UDim2.new(1, 0, 0, 30),
-        Callback = function() SaveCurrentSettings() end
-    })
-
-    local VariantColumn = Row:CreateColumn()
-    VariantColumn.Size = UDim2.new(0.28, 0, 0, 30)
-    local VariantCombo = VariantColumn:Combo({
-        Label = "",
-        Items = {"Default", "Golden", "Rainbow"},
-        Selected = data.Variant or "Default",
-        Size = UDim2.new(1, 0, 0, 30),
-        Callback = function() SaveCurrentSettings() end
-    })
-
-    local AmountColumn = Row:CreateColumn()
-    AmountColumn.Size = UDim2.new(0.20, 0, 0, 30)
-    local AmountInput = AmountColumn:InputText({
-        PlaceHolder = "Amount",
-        Value = data.Amount or "",
-        Size = UDim2.new(1, 0, 0, 30),
-        Callback = function() SaveCurrentSettings() end
-    })
-
-    local DeleteColumn = Row:CreateColumn()
-    DeleteColumn.Size = UDim2.new(0.16, 0, 0, 30)
-
-    local rowData = {
-        Name = NameInput,
-        Variant = VariantCombo,
-        Amount = AmountInput,
-        Row = Row
-    }
+    local NameColumn = Row:CreateColumn(); NameColumn.Size = UDim2.new(0.36, 0, 0, 30)
+    local NameInput = NameColumn:InputText({ PlaceHolder = "Pet Name", Value = data.Name or "", Size = UDim2.new(1, 0, 0, 30), Callback = function() SaveCurrentSettings() end })
+    local VariantColumn = Row:CreateColumn(); VariantColumn.Size = UDim2.new(0.28, 0, 0, 30)
+    local VariantCombo = VariantColumn:Combo({ Label = "", Items = {"Default", "Golden", "Rainbow"}, Selected = data.Variant or "Default", Size = UDim2.new(1, 0, 0, 30), Callback = function() SaveCurrentSettings() end })
+    local AmountColumn = Row:CreateColumn(); AmountColumn.Size = UDim2.new(0.20, 0, 0, 30)
+    local AmountInput = AmountColumn:InputText({ PlaceHolder = "Amount", Value = data.Amount or "", Size = UDim2.new(1, 0, 0, 30), Callback = function() SaveCurrentSettings() end })
+    local DeleteColumn = Row:CreateColumn(); DeleteColumn.Size = UDim2.new(0.16, 0, 0, 30)
+    local rowData = { Name = NameInput, Variant = VariantCombo, Amount = AmountInput, Row = Row }
     table.insert(FuseTableData, rowData)
-
-    DeleteColumn:Button({
-        Text = "Del",
-        Size = UDim2.new(1, -4, 0, 28),
-        Callback = function()
-            Row:Remove()
-            for i, v in ipairs(FuseTableData) do
-                if v == rowData then
-                    table.remove(FuseTableData, i)
-                    break
-                end
-            end
-            SaveCurrentSettings()
-        end
-    })
-
+    DeleteColumn:Button({ Text = "Del", Size = UDim2.new(1, -4, 0, 28), Callback = function()
+        Row:Remove()
+        for i, v in ipairs(FuseTableData) do if v == rowData then table.remove(FuseTableData, i); break end end
+        SaveCurrentSettings()
+    end })
     return rowData
 end
-
-if #FuseRows > 0 then
-    for _, rData in ipairs(FuseRows) do
-        CreateFuseRow(rData)
-    end
-else
-    CreateFuseRow()
-end
+if #FuseRows > 0 then for _, rData in ipairs(FuseRows) do CreateFuseRow(rData) end else CreateFuseRow() end
 
 local fuseActionRow = FuseTab:Row()
-fuseActionRow:Button({
-    Text = "Add",
-    Size = UDim2.new(0, 60, 0, 30),
-    Callback = function()
-        CreateFuseRow()
-        SaveCurrentSettings()
-    end
-})
-fuseActionRow:Button({
-    Text = "Fuse",
-    Size = UDim2.new(0, 80, 0, 30),
-    Callback = function()
-        FusePets()
-    end
-})
-fuseActionRow:Checkbox({
-    Label = "Auto Fuse",
-    Value = AutoFuse,
-    Callback = function(self, Value)
-        AutoFuse = Value
-        _G.AutoFuse = Value
-        SaveCurrentSettings()
-    end
-})
+fuseActionRow:Button({ Text = "Add", Size = UDim2.new(0, 60, 0, 30), Callback = function() CreateFuseRow(); SaveCurrentSettings() end })
+fuseActionRow:Button({ Text = "Fuse", Size = UDim2.new(0, 80, 0, 30), Callback = function() FusePets() end })
+fuseActionRow:Checkbox({ Label = "Auto Fuse", Value = AutoFuse, Callback = function(self, Value) AutoFuse = Value; _G.AutoFuse = Value; SaveCurrentSettings() end })
 fuseActionRow:Fill()
-
-FuseTab:Label({
-    Text = "Amount - amount pets per fuse 3-12",
-    TextColor3 = Color3.fromRGB(200, 200, 200),
-    Size = UDim2.new(1, 0, 0, 20)
-})
-
-local function GetPetEligible(pet)
-    if type(pet) ~= "table" or not pet.id or not pet.uid or pet.uid == "" then
-        return false
-    end
-    return true
-end
+FuseTab:Label({ Text = "Amount - amount pets per fuse 3-12", TextColor3 = Color3.fromRGB(200, 200, 200), Size = UDim2.new(1, 0, 0, 20) })
 
 EnchantTab:Separator({ Text = "Selected Pet UIDs" })
-UIDInput = EnchantTab:InputTextMultiline({
-    PlaceHolder = 'Enter UIDs here or use [Add] below...',
-    Value = SelectedUIDsSaved,
-    Size = UDim2.new(1, 0, 0, 40),
-    Callback = function(self)
-        SelectedUIDsSaved = self:GetValue() or ""
-        SaveCurrentSettings()
-    end
-})
+UIDInput = EnchantTab:InputTextMultiline({ PlaceHolder = 'Enter UIDs here or use [Add] below...', Value = SelectedUIDsSaved, Size = UDim2.new(1, 0, 0, 40), Callback = function(self) SelectedUIDsSaved = self:GetValue() or ""; SaveCurrentSettings() end })
 pcall(function() UIDInput:SetValue(SelectedUIDsSaved) end)
 
 local function GetSelectedUIDs()
@@ -1629,27 +1010,23 @@ local function AddUIDToInput(uid)
     for u in string.gmatch(current, "([^,]+)") do
         if string.gsub(u, "%s+", "") == uid then return end
     end
-    local updated = (current == "") and uid or (current .. ", " .. uid)
-    SelectedUIDsSaved = updated
-    if UIDInput then pcall(function() UIDInput:SetValue(updated) end) end
+    SelectedUIDsSaved = (current == "") and uid or (current .. ", " .. uid)
+    if UIDInput then pcall(function() UIDInput:SetValue(SelectedUIDsSaved) end) end
     SaveCurrentSettings()
 end
 
 EnchantTab:Separator({ Text = "Settings" })
-EnchantTab:InputText({ Label = 'Speed (seconds)', PlaceHolder = '1.5', Value = tostring(EnchantDelay),
-    Callback = function(self) local val = tonumber(self:GetValue()); if val and val > 0 then EnchantDelay = val; SaveCurrentSettings() end end })
-EnchantTab:Checkbox({ Label = 'Auto Enchant', Value = AutoEnchant,
-    Callback = function(self, Value) AutoEnchant = Value; _G.AutoEnchant = Value; SaveCurrentSettings() end })
+EnchantTab:InputText({ Label = 'Speed (seconds)', PlaceHolder = '1.5', Value = tostring(EnchantDelay), Callback = function(self) local val = tonumber(self:GetValue()); if val and val > 0 then EnchantDelay = val; SaveCurrentSettings() end end })
+EnchantTab:Checkbox({ Label = 'Auto Enchant', Value = AutoEnchant, Callback = function(self, Value) AutoEnchant = Value; _G.AutoEnchant = Value; SaveCurrentSettings() end })
 
 local function BuildEnchantList()
     local powersDir = Directory and Directory.Powers
     if type(powersDir) ~= "table" then return end
-
     local PowersByCategory = {}
     for powerName, powerData in pairs(powersDir) do
         if type(powerData) == "table" and powerData.canDrop ~= false then
             local category = tostring(powerData.Name or "Other")
-            if not PowersByCategory[category] then PowersByCategory[category] = {} end
+            PowersByCategory[category] = PowersByCategory[category] or {}
             table.insert(PowersByCategory[category], { Name = tostring(powerName), Data = powerData })
         end
     end
@@ -1659,175 +1036,86 @@ local function BuildEnchantList()
         for _, power in ipairs(powers) do
             local powerName = power.Name
             local tiers = type(power.Data.tiers) == "table" and power.Data.tiers or {}
-            local maxLevel = #tiers
-            if maxLevel > 0 then
+            if #tiers > 0 then
                 local PowerHeader = Header:CollapsingHeader({ Title = powerName })
                 TargetEnchants[powerName] = TargetEnchants[powerName] or {}
-                for level = 1, maxLevel do
+                for level = 1, #tiers do
                     local tierTitle = (type(tiers[level]) == "table" and tiers[level].title) or ("Level " .. level)
-                    PowerHeader:Checkbox({
-                        Label = tostring(tierTitle),
-                        Value = TargetEnchants[powerName][level] or false,
-                        Callback = function(self, Value)
-                            TargetEnchants[powerName][level] = Value
-                            SaveCurrentSettings()
-                        end
-                    })
+                    PowerHeader:Checkbox({ Label = tostring(tierTitle), Value = TargetEnchants[powerName][level] or false, Callback = function(self, Value) TargetEnchants[powerName][level] = Value; SaveCurrentSettings() end })
                 end
             end
         end
     end
 end
 
-local PetButtons = {}
-local SearchQuery = ""
-
+local PetButtons, SearchQuery = {}, ""
 local function FilterPetButtons()
     for _, data in ipairs(PetButtons) do
-        local match = true
-        if SearchQuery ~= "" then
-            match = string.find(string.lower(data.Name), SearchQuery, 1, true) ~= nil
-            if not match then
-                match = string.find(string.lower(data.UID), SearchQuery, 1, true) ~= nil
-            end
-        end
+        local match = SearchQuery == "" or string.find(string.lower(data.Name), SearchQuery, 1, true) ~= nil or string.find(string.lower(data.UID), SearchQuery, 1, true) ~= nil
         pcall(function() data.Button.Visible = match end)
     end
 end
 
 local function BuildPetList()
     RestoreIdentity()
-    for _, data in ipairs(PetButtons) do
-        pcall(function() data.Button:Remove() end)
-    end
+    for _, data in ipairs(PetButtons) do pcall(function() data.Button:Remove() end) end
     table.clear(PetButtons)
-
-    local Data = SafeGetSave()
-    local petsList = ExtractPetsFromSave(Data)
+    local petsList = ExtractPetsFromSave(SafeGetSave())
     if #petsList == 0 then return end
-
-    local PetsDir = (Directory and Directory.Pets) or {}
-    local PowersDir = (Directory and Directory.Powers) or {}
-
-    local EligiblePets = {}
-    for _, pet in ipairs(petsList) do
-        if GetPetEligible(pet) then
-            table.insert(EligiblePets, pet)
-        end
-    end
-
-    table.sort(EligiblePets, function(a, b)
-        local defA = PetsDir[tostring(a.id)]
-        local defB = PetsDir[tostring(b.id)]
+    local PetsDir, PowersDir = Directory.Pets or {}, Directory.Powers or {}
+    table.sort(petsList, function(a, b)
+        local defA, defB = PetsDir[tostring(a.id)], PetsDir[tostring(b.id)]
         local nameA = tostring((type(a.nk) == "string" and a.nk ~= "" and a.nk) or (defA and defA.name) or a.id or "")
         local nameB = tostring((type(b.nk) == "string" and b.nk ~= "" and b.nk) or (defB and defB.name) or b.id or "")
         return string.lower(nameA) < string.lower(nameB)
     end)
-
-    RestoreIdentity()
-    for _, pet in ipairs(EligiblePets) do
-        pcall(function()
-            RestoreIdentity()
-            local def = PetsDir[tostring(pet.id)]
-            local petName = tostring((def and def.name) or pet.id)
-            if pet.r then petName = "Rainbow " .. petName
-            elseif pet.g then petName = "Golden " .. petName end
-            if pet.dm then petName = "Dark Matter " .. petName end
-            if type(pet.nk) == "string" and pet.nk ~= "" then
-                petName = petName .. " (" .. pet.nk .. ")"
-            end
-
-            local EnchantString = ""
-            if type(pet.powers) == "table" then
-                local Enchants = {}
-                for _, p in pairs(pet.powers) do
-                    if type(p) == "table" and p[1] then
-                        local pName = tostring(p[1])
-                        local pLvl = tonumber(p[2])
-                        local tierTitle = pName
-                        local pDef = PowersDir[pName]
-                        if pLvl and pDef and type(pDef.tiers) == "table" and type(pDef.tiers[pLvl]) == "table" and pDef.tiers[pLvl].title then
-                            tierTitle = tostring(pDef.tiers[pLvl].title)
-                        end
-                        table.insert(Enchants, tierTitle)
-                    end
-                end
-                if #Enchants > 0 then
-                    EnchantString = " | " .. table.concat(Enchants, ", ")
-                end
-            end
-
-            local Btn = EnchantTab:Button({
-                Text = "[Add] " .. petName .. EnchantString,
-                Callback = function() AddUIDToInput(pet.uid) end
-            })
-            table.insert(PetButtons, { Button = Btn, Name = petName, UID = pet.uid })
-        end)
+    for _, pet in ipairs(petsList) do
+        if pet.id and pet.uid and pet.uid ~= "" then
+            pcall(function()
+                RestoreIdentity()
+                local def = PetsDir[tostring(pet.id)]
+                local petName = tostring((def and def.name) or pet.id)
+                if pet.r then petName = "Rainbow " .. petName elseif pet.g then petName = "Golden " .. petName end
+                if pet.dm then petName = "Dark Matter " .. petName end
+                if type(pet.nk) == "string" and pet.nk ~= "" then petName = petName .. " (" .. pet.nk .. ")" end
+                local Btn = EnchantTab:Button({ Text = "[Add] " .. petName, Callback = function() AddUIDToInput(pet.uid) end })
+                table.insert(PetButtons, { Button = Btn, Name = petName, UID = pet.uid })
+            end)
+        end
     end
-
     FilterPetButtons()
 end
 
 BuildEnchantList()
 EnchantTab:Separator({ Text = "All Pets (click Add to select)" })
-EnchantTab:Separator({ Text = "Pets" })
-EnchantTab:InputText({
-    Label = 'Search (name / nickname / uid)',
-    PlaceHolder = 'Type here...',
-    Value = "",
-    Callback = function(self)
-        SearchQuery = string.lower(self:GetValue() or "")
-        FilterPetButtons()
-    end
-})
-EnchantTab:Button({
-    Text = 'Refresh Pets',
-    Callback = function()
-        pcall(function()
-            if Save and type(Save.Update) == "function" then
-                Save.Update(LocalPlayer)
-            end
-        end)
-        BuildPetList()
-    end
-})
+EnchantTab:InputText({ Label = 'Search (name / nickname / uid)', PlaceHolder = 'Type here...', Value = "", Callback = function(self) SearchQuery = string.lower(self:GetValue() or ""); FilterPetButtons() end })
+EnchantTab:Button({ Text = 'Refresh Pets', Callback = function()
+    pcall(function() if Save and type(Save.Update) == "function" then Save.Update(LocalPlayer) end end)
+    BuildPetList()
+end })
 BuildPetList()
 
 local function PetHasDesiredEnchant(pet)
     if not pet then return false end
-
     for powerName, levels in pairs(TargetEnchants) do
         if type(levels) == "table" then
             if Shared and type(Shared.HasPower) == "function" and pet.raw then
-                local ok, has, lvl = pcall(function()
-                    return Shared.HasPower(pet.raw, powerName)
-                end)
-                if ok and has and lvl and levels[tonumber(lvl)] == true then
-                    return true
-                end
+                local ok, has, lvl = pcall(function() return Shared.HasPower(pet.raw, powerName) end)
+                if ok and has and lvl and levels[tonumber(lvl)] == true then return true end
             end
-
             if type(pet.powers) == "table" then
                 for _, p in pairs(pet.powers) do
-                    if type(p) == "table" and tostring(p[1]) == tostring(powerName) then
-                        local pLvl = tonumber(p[2])
-                        if pLvl and levels[pLvl] == true then
-                            return true
-                        end
-                    end
+                    if type(p) == "table" and tostring(p[1]) == tostring(powerName) and levels[tonumber(p[2])] == true then return true end
                 end
             end
         end
     end
-
     return false
 end
 
 local function UpdateEquippedPets()
     table.clear(EquippedPets)
-    local ok, equippedPets = pcall(function()
-        return PetCmds and PetCmds.GetEquipped and PetCmds.GetEquipped(LocalPlayer)
-    end)
+    local ok, equippedPets = pcall(function() return PetCmds and PetCmds.GetEquipped and PetCmds.GetEquipped(LocalPlayer) end)
     if ok and type(equippedPets) == "table" then
         for _, pet in pairs(equippedPets) do
             local uid = type(pet) == "table" and (pet.uid or pet.UID or pet.u) or nil
@@ -1835,25 +1123,50 @@ local function UpdateEquippedPets()
         end
     end
 end
-
 UpdateEquippedPets()
+
+local function CollectUidsFromField(field, myPetSet, out)
+    if type(field) ~= "table" then return end
+    for k, v in pairs(field) do
+        if type(v) == "string" and myPetSet[v] then
+            out[v] = true
+        elseif type(k) == "string" and myPetSet[k] and v then
+            out[k] = true
+        end
+    end
+end
+
+local function GetMyPetsOnCoin(coinData, myPetSet)
+    if type(coinData) ~= "table" then return {}, {} end
+    local pets, farming = {}, {}
+    for _, fieldName in ipairs({ "pets", "petIds", "Pets", "PetIds" }) do
+        CollectUidsFromField(coinData[fieldName], myPetSet, pets)
+    end
+    for _, fieldName in ipairs({ "petsFarming", "farming", "PetsFarming", "Farming" }) do
+        CollectUidsFromField(coinData[fieldName], myPetSet, farming)
+    end
+    return pets, farming
+end
+
+local function ShuffleTable(t)
+    for i = #t, 2, -1 do
+        local j = math.random(i)
+        t[i], t[j] = t[j], t[i]
+    end
+end
 
 local function GetCoinAreaString(coinId, coinData)
     local parts = {}
     if type(coinData) == "table" then
         for _, field in ipairs({ "a", "area", "Area", "z", "zone", "Zone", "w", "world", "World" }) do
-            if coinData[field] ~= nil then
-                table.insert(parts, tostring(coinData[field]))
-            end
+            if coinData[field] ~= nil then table.insert(parts, tostring(coinData[field])) end
         end
     end
     local coinsFolder = Library.Things and Library.Things:FindFirstChild("Coins")
     local coinModel = coinsFolder and coinsFolder:FindFirstChild(tostring(coinId))
     if coinModel then
         local attrArea = coinModel:GetAttribute("Area") or coinModel:GetAttribute("Zone") or coinModel:GetAttribute("a")
-        if attrArea ~= nil then
-            table.insert(parts, tostring(attrArea))
-        end
+        if attrArea ~= nil then table.insert(parts, tostring(attrArea)) end
         local ancestor = coinModel.Parent
         for _ = 1, 4 do
             if not ancestor or ancestor == coinsFolder or ancestor == workspace then break end
@@ -1864,13 +1177,131 @@ local function GetCoinAreaString(coinId, coinData)
     return string.lower(table.concat(parts, " "))
 end
 
+local function MatchesCoinFilters(coinId, coinData, filters)
+    local rawName = tostring(coinData.n or "")
+    local combinedNameLower = string.lower(rawName .. " " .. tostring(coinId))
+    if filters.useBlacklist and MatchesAnyToken(combinedNameLower, filters.blacklistNames) then return false end
+    local hasSpecificFilter = filters.useGems or filters.useName or filters.useArea
+    if not hasSpecificFilter then
+        return filters.useNearest or filters.useRandom or filters.useBlacklist or filters.useSingle
+    end
+    if filters.useGems and (string.find(rawName, "Diamond", 1, true) or string.find(rawName, "Gem", 1, true)) then return true end
+    if filters.useName and MatchesAnyToken(combinedNameLower, filters.targetNames) then return true end
+    if filters.useArea and MatchesAnyToken(GetCoinAreaString(coinId, coinData), filters.targetAreas) then return true end
+    return false
+end
+
+local function RunPerPetFarmStep(coins, filters)
+    local petUids, petSet = {}, {}
+    for _, uid in ipairs(EquippedPets) do
+        local s = tostring(uid)
+        if s ~= "" and not petSet[s] then petUids[#petUids + 1] = s; petSet[s] = true end
+    end
+    if #petUids == 0 then return end
+
+    local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local playerPos = root and root.Position or Vector3.zero
+
+    local allCoins = {}
+    local petsOnCoinMap, farmingOnCoinMap = {}, {}
+
+    for coinId, cd in pairs(coins) do
+        if type(cd) == "table" and cd.p then
+            local id = tostring(coinId)
+            local pets, farming = GetMyPetsOnCoin(cd, petSet)
+            for uid in pairs(pets) do petsOnCoinMap[uid] = id end
+            for uid in pairs(farming) do farmingOnCoinMap[uid] = id; petsOnCoinMap[uid] = id end
+
+            if MatchesCoinFilters(coinId, cd, filters) then
+                allCoins[#allCoins + 1] = {
+                    id = id,
+                    dist = (playerPos - cd.p).Magnitude,
+                    taken = next(pets) ~= nil or next(farming) ~= nil
+                }
+            end
+        end
+    end
+
+    if #allCoins == 0 then return end
+    table.sort(allCoins, function(a, b) return a.dist < b.dist end)
+
+    for uid, coinId in pairs(petsOnCoinMap) do
+        if not farmingOnCoinMap[uid] then
+            task.spawn(function() pcall(Network.Fire, FarmCoinRemote, coinId, uid) end)
+        end
+    end
+
+    local freePets = {}
+    for _, uid in ipairs(petUids) do
+        if not petsOnCoinMap[uid] then freePets[#freePets + 1] = uid end
+    end
+    if #freePets == 0 then return end
+
+    local maxCoins
+    if filters.useNearest then
+        maxCoins = math.max(tonumber(NearestCount) or 1, 1)
+    elseif filters.useSingle then
+        maxCoins = math.max(#freePets * 2, #freePets)
+    else
+        maxCoins = math.huge
+    end
+
+    local pool = {}
+    for _, c in ipairs(allCoins) do
+        if not c.taken then
+            pool[#pool + 1] = c.id
+            if #pool >= maxCoins then break end
+        end
+    end
+    if #pool == 0 then
+        for _, c in ipairs(allCoins) do
+            pool[#pool + 1] = c.id
+            if #pool >= maxCoins then break end
+        end
+    end
+    if #pool == 0 then return end
+
+    if filters.useRandom and not filters.useNearest and #pool > 1 then
+        ShuffleTable(pool)
+    end
+    if #freePets > #pool and #freePets > 1 then ShuffleTable(freePets) end
+
+    local nP, nC = #freePets, #pool
+    if nP <= nC then
+        for i = 1, nP do
+            if _G.StopHub or not AutoFarm or SelectedFarmModes["Single"] ~= true then break end
+            local petUid, coinStr = freePets[i], pool[i]
+            task.spawn(function()
+                pcall(Network.Invoke, JoinCoinRemote, coinStr, { petUid })
+                pcall(Network.Fire, FarmCoinRemote, coinStr, petUid)
+            end)
+            task.wait(FarmDelay)
+        end
+    else
+        local base, rem = math.floor(nP / nC), nP % nC
+        local pi = 1
+        for c = 1, nC do
+            local take = base + (c <= rem and 1 or 0)
+            local coinStr = pool[c]
+            for _ = 1, take do
+                if _G.StopHub or not AutoFarm or SelectedFarmModes["Single"] ~= true or pi > nP then break end
+                local petUid = freePets[pi]
+                task.spawn(function()
+                    pcall(Network.Invoke, JoinCoinRemote, coinStr, { petUid })
+                    pcall(Network.Fire, FarmCoinRemote, coinStr, petUid)
+                end)
+                pi = pi + 1
+                task.wait(FarmDelay)
+            end
+        end
+    end
+end
+
 task.spawn(function()
     while not _G.StopHub do
         task.wait(0.5)
         if _G.StopHub then break end
-        if HighlightIgnored then
-            pcall(RefreshIgnoredHighlights)
-        end
+        if HighlightIgnored then pcall(RefreshIgnoredHighlights) end
     end
     ClearAllHighlights()
 end)
@@ -1896,10 +1327,7 @@ task.spawn(function()
             local orbsContainer = Library.Things and Library.Things:FindFirstChild("Orbs")
             if orbsContainer then
                 for _, Orb in pairs(orbsContainer:GetChildren()) do table.insert(Orbs, Orb.Name) end
-                if #Orbs > 0 then
-                    pcall(function() Network.Fire(OrbsRemote, Orbs) end)
-                    table.clear(Orbs)
-                end
+                if #Orbs > 0 then pcall(function() Network.Fire(OrbsRemote, Orbs) end); table.clear(Orbs) end
             end
         end
     end
@@ -1912,87 +1340,61 @@ coroutine.wrap(function()
             if #EquippedPets > 0 then
                 local Success, GetCoins = pcall(function() return Network.Invoke(GetCoinsRemote) end)
                 if Success and type(GetCoins) == "table" then
-                    local RootPart = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                    if RootPart then
-                        local PlayerPos = RootPart.Position
-                        local targetNames = ParseCommaLower(TargetNameInput and TargetNameInput:GetValue() or TargetName)
-                        local blacklistNames = ParseCommaLower(BlacklistInput and BlacklistInput:GetValue() or Blacklist)
-                        local targetAreas = ParseCommaLower(TargetAreaInput and TargetAreaInput:GetValue() or TargetArea)
+                    local filters = {
+                        useBlacklist = SelectedFarmModes["Blacklist"] == true,
+                        blacklistNames = ParseCommaLower(BlacklistInput and BlacklistInput:GetValue() or Blacklist),
+                        useGems = SelectedFarmModes["Gems"] == true,
+                        useName = SelectedFarmModes["Name"] == true,
+                        targetNames = ParseCommaLower(TargetNameInput and TargetNameInput:GetValue() or TargetName),
+                        useArea = SelectedFarmModes["Area"] == true,
+                        targetAreas = ParseCommaLower(TargetAreaInput and TargetAreaInput:GetValue() or TargetArea),
+                        useNearest = SelectedFarmModes["Nearest"] == true,
+                        useRandom = SelectedFarmModes["Random"] == true,
+                        useSingle = SelectedFarmModes["Single"] == true
+                    }
 
-                        local useGems = SelectedFarmModes["Gems"] == true
-                        local useName = SelectedFarmModes["Name"] == true
-                        local useArea = SelectedFarmModes["Area"] == true
-                        local useBlacklist = SelectedFarmModes["Blacklist"] == true
-                        local useNearest = SelectedFarmModes["Nearest"] == true
-                        local useRandom = SelectedFarmModes["Random"] == true
-
-                        local hasSpecificFilter = useGems or useName or useArea
-                        local Candidates = {}
-
-                        for CoinId, CoinData in pairs(GetCoins) do
-                            if CoinData and CoinData.p then
-                                local rawName = tostring(CoinData.n or "")
-                                local coinIdStr = tostring(CoinId)
-                                local combinedNameLower = string.lower(rawName .. " " .. coinIdStr)
-
-                                if useBlacklist and MatchesAnyToken(combinedNameLower, blacklistNames) then
-                                    continue
+                    if filters.useSingle then
+                        RunPerPetFarmStep(GetCoins, filters)
+                    else
+                        local RootPart = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                        if RootPart then
+                            local PlayerPos = RootPart.Position
+                            local Candidates = {}
+                            for CoinId, CoinData in pairs(GetCoins) do
+                                if CoinData and CoinData.p and MatchesCoinFilters(CoinId, CoinData, filters) then
+                                    table.insert(Candidates, {
+                                        id = CoinId,
+                                        dist = (PlayerPos - CoinData.p).Magnitude,
+                                        name = tostring(CoinData.n or "")
+                                    })
                                 end
-
-                                local matchedFilter = false
-                                if useGems and (string.find(rawName, "Diamond", 1, true) or string.find(rawName, "Gem", 1, true)) then
-                                    matchedFilter = true
-                                end
-                                if useName and MatchesAnyToken(combinedNameLower, targetNames) then
-                                    matchedFilter = true
-                                end
-                                if useArea then
-                                    local areaStr = GetCoinAreaString(CoinId, CoinData)
-                                    if MatchesAnyToken(areaStr, targetAreas) then
-                                        matchedFilter = true
-                                    end
-                                end
-
-                                if hasSpecificFilter then
-                                    if not matchedFilter then
-                                        continue
-                                    end
-                                elseif not (useNearest or useRandom or useBlacklist) then
-                                    continue
-                                end
-
-                                table.insert(Candidates, {
-                                    id = CoinId,
-                                    dist = (PlayerPos - CoinData.p).Magnitude,
-                                    name = rawName
-                                })
                             end
-                        end
 
-                        local SelectedCoinId = nil
-                        if #Candidates > 0 then
-                            if useRandom and not useNearest then
-                                SelectedCoinId = Candidates[math.random(1, #Candidates)].id
-                            else
-                                table.sort(Candidates, function(a, b) return a.dist < b.dist end)
-                                local count = math.min(math.max(tonumber(NearestCount) or 1, 1), #Candidates)
-                                SelectedCoinId = Candidates[math.random(1, count)].id
-                            end
-                        end
-
-                        if SelectedCoinId then
-                            pcall(function()
-                                Network.Invoke(JoinCoinRemote, SelectedCoinId, EquippedPets)
-                                for _, petUid in pairs(EquippedPets) do
-                                    Network.Fire(FarmCoinRemote, SelectedCoinId, petUid)
+                            local SelectedCoinId = nil
+                            if #Candidates > 0 then
+                                if filters.useRandom and not filters.useNearest then
+                                    SelectedCoinId = Candidates[math.random(1, #Candidates)].id
+                                else
+                                    table.sort(Candidates, function(a, b) return a.dist < b.dist end)
+                                    local count = filters.useNearest and math.min(math.max(tonumber(NearestCount) or 1, 1), #Candidates) or 1
+                                    SelectedCoinId = Candidates[math.random(1, count)].id
                                 end
-                            end)
+                            end
+
+                            if SelectedCoinId then
+                                pcall(function()
+                                    Network.Invoke(JoinCoinRemote, SelectedCoinId, EquippedPets)
+                                    for _, petUid in pairs(EquippedPets) do
+                                        Network.Fire(FarmCoinRemote, SelectedCoinId, petUid)
+                                    end
+                                end)
+                            end
                         end
                     end
                 end
             end
         end
-        task.wait(0.05)
+        task.wait(FarmDelay)
     end
 end)()
 
@@ -2001,27 +1403,17 @@ task.spawn(function()
         if AutoEnchant then
             local SelectedUIDs = GetSelectedUIDs()
             if #SelectedUIDs > 0 then
-                local Data = SafeGetSave()
-                local petsList = ExtractPetsFromSave(Data)
-                if #petsList > 0 then
-                    for _, petUid in ipairs(SelectedUIDs) do
-                        local petObj = nil
-                        for _, p in ipairs(petsList) do
-                            if tostring(p.uid) == tostring(petUid) then
-                                petObj = p
-                                break
-                            end
-                        end
-                        if petObj and not PetHasDesiredEnchant(petObj) then
-                            pcall(function() Network.Invoke(EnchantRemote, petObj.uid) end)
-                            task.wait(0.2)
-                            pcall(function()
-                                if Save and type(Save.Update) == "function" then
-                                    Save.Update(LocalPlayer)
-                                end
-                            end)
-                            break
-                        end
+                local petsList = ExtractPetsFromSave(SafeGetSave())
+                for _, petUid in ipairs(SelectedUIDs) do
+                    local petObj
+                    for _, p in ipairs(petsList) do
+                        if tostring(p.uid) == tostring(petUid) then petObj = p; break end
+                    end
+                    if petObj and not PetHasDesiredEnchant(petObj) then
+                        pcall(function() Network.Invoke(EnchantRemote, petObj.uid) end)
+                        task.wait(0.2)
+                        pcall(function() if Save and type(Save.Update) == "function" then Save.Update(LocalPlayer) end end)
+                        break
                     end
                 end
             end
@@ -2033,14 +1425,8 @@ end)
 task.spawn(function()
     while not _G.StopHub do
         task.wait(0.5)
-        if AutoFuse then
-            FusePets()
-        end
-        if AutoGolden then
-            CraftMachineRows(GoldenTableData, false)
-        end
-        if AutoRainbow then
-            CraftMachineRows(RainbowTableData, true)
-        end
+        if AutoFuse then FusePets() end
+        if AutoGolden then CraftMachineRows(GoldenTableData, false) end
+        if AutoRainbow then CraftMachineRows(RainbowTableData, true) end
     end
 end)
